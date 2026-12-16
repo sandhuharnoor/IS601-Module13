@@ -1,29 +1,22 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <title>{% block title %}Calculations App{% endblock %}</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='css/style.css') }}">
-    {% block head %}{% endblock %}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}Orbit{% endblock %} | Orbit Calculator</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script defer src="/static/js/script.js"></script>
 </head>
 <body>
-    <header>
-        <h1>Calculations App</h1>
-        <nav>
-            <a href="{{ url_for('read_index') }}">Home</a>
-            <a href="{{ url_for('login_page') }}">Login</a>
-            <a href="{{ url_for('register_page') }}">Register</a>
-        </nav>
-    </header>
-
-    <main>
-        {% block content %}{% endblock %}
-    </main>
-
-    <footer>
-        <p>&copy; 2025 Calculations App. All rights reserved.</p>
-    </footer>
-
-    <script src="{{ url_for('static', path='js/script.js') }}"></script>
+<main>
+  <aside>
+    <div class="brand"><span class="logo"></span>Orbit Calculator</div>
+    <img class="art" alt="" src="/static/orbit.svg">
+    <p>IS 601 &nbsp; / &nbsp; MODULE 13</p>
+  </aside>
+  <section>
+    {% block content %}{% endblock %}
+  </section>
+</main>
 </body>
 </html>

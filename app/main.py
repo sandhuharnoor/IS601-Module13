@@ -1,26 +1,27 @@
+from pathlib import Path
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, EmailStr, Field
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from uuid import UUID
 from typing import List
-
-from fastapi import Body, FastAPI, Depends, HTTPException, status, Request, Form
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-
+from math import isfinite
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
+from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
-
-import uvicorn
 
 from app.auth.dependencies import get_current_active_user
 from app.models.calculation import Calculation
 from app.models.user import User
-from app.schemas.calculation import CalculationBase, CalculationResponse, CalculationUpdate
+from app.schemas.calculation import CalculationBase, CalculationCreate, CalculationRead, CalculationUpdate
 from app.schemas.token import TokenResponse
 from app.schemas.user import UserCreate, UserResponse, UserLogin
 from app.database import Base, get_db, engine
-
 
 # Create tables on startup
 @asynccontextmanager
@@ -31,41 +32,60 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(
-    title="Calculations API",
+    title="Orbit Calculator API",
     description="API for managing calculations",
     version="1.0.0",
     lifespan=lifespan
 )
-# Mount the static files directory
-app.mount("/static", StaticFiles(directory="static"), name="static")
-
-# Set up Jinja2 templates directory
-templates = Jinja2Templates(directory="templates")
-
-# Home page route
-@app.get("/", response_class=HTMLResponse, tags=["web"])
-def read_index(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
-
-# Login page route
-@app.get("/login", response_class=HTMLResponse, tags=["web"])
-def login_page(request: Request):
-    return templates.TemplateResponse("login.html", {"request": request})
-
-# Registration page route
-@app.get("/register", response_class=HTMLResponse, tags=["web"])
-def register_page(request: Request):
-    return templates.TemplateResponse("register.html", {"request": request})
-
-# Dashboard page Route
-
-@app.get("/dashboard", response_class=HTMLResponse, tags=["web"])
-def dashboard_page(request: Request):
-    return templates.TemplateResponse("dashboard.html", {"request": request})
 
 # ------------------------------------------------------------------------------
 # Health Endpoint
 # ------------------------------------------------------------------------------
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Omit raw input to avoid echoing passwords in validation errors.
+    return JSONResponse(status_code=422, content={"detail": [
+        {key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()
+    ]})
+
+
+ROOT = Path(__file__).resolve().parents[1]
+templates = Jinja2Templates(directory=ROOT / "templates")
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def home(request: Request):
+    return templates.TemplateResponse(request=request, name="index.html")
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/login.html", include_in_schema=False)
+def login_page(request: Request):
+    return templates.TemplateResponse(request=request, name="login.html")
+
+
+@app.get("/register", include_in_schema=False)
+@app.get("/register.html", include_in_schema=False)
+def registration_page(request: Request):
+    return templates.TemplateResponse(request=request, name="register.html")
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard(request: Request):
+    return templates.TemplateResponse(request=request, name="dashboard.html")
+
+
+class EmailLogin(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/login", response_model=TokenResponse, tags=["users"])
+def login_email(credentials: EmailLogin, db: Session = Depends(get_db)):
+    return authenticate(credentials.email, credentials.password, db)
+
+
 @app.get("/health", tags=["health"])
 def read_health():
     return {"status": "ok"}
@@ -73,20 +93,25 @@ def read_health():
 # ------------------------------------------------------------------------------
 # User Registration Endpoint
 # ------------------------------------------------------------------------------
+@app.post("/register", response_model=UserResponse, status_code=201, tags=["users"])
+@app.post("/users/register", response_model=UserResponse, status_code=201, tags=["users"])
 @app.post(
-    "/auth/register", 
+    "/auth/register", include_in_schema=False,
     response_model=UserResponse, 
     status_code=status.HTTP_201_CREATED,
     tags=["auth"]
 )
 def register(user_create: UserCreate, db: Session = Depends(get_db)):
     # Exclude confirm_password before passing data to User.register
-    user_data = user_create.dict(exclude={"confirm_password"})
+    user_data = user_create.model_dump(exclude={"confirm_password"})
     try:
         user = User.register(db, user_data)
         db.commit()
         db.refresh(user)
         return user
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Username or email already exists")
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -94,10 +119,15 @@ def register(user_create: UserCreate, db: Session = Depends(get_db)):
 # ------------------------------------------------------------------------------
 # User Login Endpoints
 # ------------------------------------------------------------------------------
-@app.post("/auth/login", response_model=TokenResponse, tags=["auth"])
+@app.post("/users/login", response_model=TokenResponse, tags=["users"])
+@app.post("/auth/login", include_in_schema=False, response_model=TokenResponse, tags=["auth"])
 def login_json(user_login: UserLogin, db: Session = Depends(get_db)):
     """Login with JSON payload"""
-    auth_result = User.authenticate(db, user_login.username, user_login.password)
+    return authenticate(user_login.username, user_login.password, db)
+
+
+def authenticate(identifier: str, password: str, db: Session):
+    auth_result = User.authenticate(db, identifier, password)
     if auth_result is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -108,13 +138,7 @@ def login_json(user_login: UserLogin, db: Session = Depends(get_db)):
     user = auth_result["user"]
     db.commit()  # Commit the last_login update
 
-    # Ensure expires_at is timezone-aware
-    expires_at = auth_result.get("expires_at")
-    if expires_at and expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    else:
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
-
+    expires_at = auth_result["expires_at"]
     return TokenResponse(
         access_token=auth_result["access_token"],
         refresh_token=auth_result["refresh_token"],
@@ -140,6 +164,7 @@ def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = D
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    db.commit()
     return {
         "access_token": auth_result["access_token"],
         "token_type": "bearer"
@@ -151,7 +176,7 @@ def login_form(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = D
 # Create (Add) Calculation – using CalculationBase so that 'user_id' from the client is ignored.
 @app.post(
     "/calculations",
-    response_model=CalculationResponse,
+    response_model=CalculationRead,
     status_code=status.HTTP_201_CREATED,
     tags=["calculations"],
 )
@@ -167,13 +192,16 @@ def create_calculation(
     computes the result using the appropriate operation, and assigns the authenticated user's ID.
     """
     try:
-        # Create the calculation using the factory method.
+        # Only the signed-in user may own the record.
+        data = CalculationCreate(user_id=current_user.id, **calculation_data.model_dump())
         new_calculation = Calculation.create(
-            calculation_type=calculation_data.type,
-            user_id=current_user.id,
-            inputs=calculation_data.inputs,
+            calculation_type=data.type,
+            user_id=data.user_id,
+            inputs=data.inputs,
         )
         new_calculation.result = new_calculation.get_result()
+        if not isfinite(new_calculation.result):
+            raise ValueError("Result out of range")
 
         # Persist the calculation to the database.
         db.add(new_calculation)
@@ -181,7 +209,7 @@ def create_calculation(
         db.refresh(new_calculation)
         return new_calculation
 
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -189,7 +217,7 @@ def create_calculation(
         )
 
 # Browse / List Calculations (for the current user)
-@app.get("/calculations", response_model=List[CalculationResponse], tags=["calculations"])
+@app.get("/calculations", response_model=List[CalculationRead], tags=["calculations"])
 def list_calculations(
     current_user = Depends(get_current_active_user),
     db: Session = Depends(get_db)
@@ -198,7 +226,7 @@ def list_calculations(
     return calculations
 
 # Read / Retrieve a Specific Calculation by ID
-@app.get("/calculations/{calc_id}", response_model=CalculationResponse, tags=["calculations"])
+@app.get("/calculations/{calc_id}", response_model=CalculationRead, tags=["calculations"])
 def get_calculation(
     calc_id: str,
     current_user = Depends(get_current_active_user),
@@ -217,7 +245,7 @@ def get_calculation(
     return calculation
 
 # Edit / Update a Calculation
-@app.put("/calculations/{calc_id}", response_model=CalculationResponse, tags=["calculations"])
+@app.put("/calculations/{calc_id}", response_model=CalculationRead, tags=["calculations"])
 def update_calculation(
     calc_id: str,
     calculation_update: CalculationUpdate,
@@ -235,9 +263,16 @@ def update_calculation(
     if not calculation:
         raise HTTPException(status_code=404, detail="Calculation not found.")
 
-    if calculation_update.inputs is not None:
+    if not calculation_update.inputs:
+        raise HTTPException(status_code=422, detail="Provide inputs to update")
+    try:
         calculation.inputs = calculation_update.inputs
         calculation.result = calculation.get_result()
+        if not isfinite(calculation.result):
+            raise ValueError("Result out of range")
+    except (ValueError, OverflowError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     calculation.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(calculation)

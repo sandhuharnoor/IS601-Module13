@@ -1,5 +1,5 @@
 from enum import Enum
-from pydantic import BaseModel, Field, ConfigDict, model_validator, field_validator
+from pydantic import FiniteFloat, BaseModel, Field, ConfigDict, model_validator, field_validator
 from typing import List, Optional
 from uuid import UUID
 from datetime import datetime
@@ -17,11 +17,11 @@ class CalculationBase(BaseModel):
         description="Type of calculation (addition, subtraction, multiplication, division)",
         example="addition"
     )
-    inputs: List[float] = Field(
+    inputs: List[FiniteFloat] = Field(
         ...,
         description="List of numeric inputs for the calculation",
         example=[10.5, 3, 2],
-        min_items=2
+        min_length=2
     )
 
     @field_validator("type", mode="before")
@@ -81,11 +81,11 @@ class CalculationCreate(CalculationBase):
 
 class CalculationUpdate(BaseModel):
     """Schema for updating an existing Calculation"""
-    inputs: Optional[List[float]] = Field(
+    inputs: Optional[List[FiniteFloat]] = Field(
         None,
         description="Updated list of numeric inputs for the calculation",
         example=[42, 7],
-        min_items=2
+        min_length=2
     )
 
     @model_validator(mode='after')
@@ -96,11 +96,11 @@ class CalculationUpdate(BaseModel):
         return self
 
     model_config = ConfigDict(
-        from_attributes=True,
+        from_attributes=True, extra="forbid",
         json_schema_extra={"example": {"inputs": [42, 7]}}
     )
 
-class CalculationResponse(CalculationBase):
+class CalculationRead(CalculationBase):
     """Schema for reading a Calculation from the database"""
     id: UUID = Field(
         ...,
@@ -134,3 +134,7 @@ class CalculationResponse(CalculationBase):
             }
         }
     )
+
+
+# Compatibility for existing clients.
+CalculationResponse = CalculationRead
